@@ -117,6 +117,8 @@ For a detailed walkthrough, see the **[Quick Start Guide](docs/quick-start.md)**
 
 Yashiki uses a shell script for configuration. The init script is executed when the daemon starts.
 
+Windows are tiled after the init script finishes, so its rules and settings apply to the first layout. Start long-running programs with `yashiki exec --track` or `&`. If the script is still running after 5 seconds, yashiki tiles windows without waiting for it.
+
 ### Hotkey Syntax
 
 Format: `<modifiers>-<key>`

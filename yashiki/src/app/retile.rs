@@ -36,6 +36,14 @@ fn retile_single_display<M: WindowManipulator>(
     manipulator: &M,
     display_id: DisplayId,
 ) {
+    // Hold every retile until ApplyRules, so the first layout already follows the init script's rules
+    if !state.borrow().config.init_completed {
+        tracing::debug!(
+            "Skipping retile of display {}: waiting for the init script",
+            display_id
+        );
+        return;
+    }
     if state.borrow().is_on_fullscreen_space(display_id) {
         tracing::debug!(
             "Skipping retile of display {}: showing a fullscreen Space",
@@ -171,5 +179,54 @@ fn retile_single_display<M: WindowManipulator>(
         Err(e) => {
             tracing::error!("Layout request failed for display {}: {}", display_id, e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::Rect;
+    use crate::platform::mock::{
+        create_test_display, create_test_window, MockWindowManipulator, MockWindowSystem,
+    };
+
+    #[test]
+    fn test_retile_waits_for_init_script() {
+        let ws = MockWindowSystem::new()
+            .with_displays(vec![create_test_display(1, 0.0, 0.0, 1920.0, 1080.0)])
+            .with_windows(vec![create_test_window(
+                100, 1000, "Safari", 100.0, 100.0, 800.0, 600.0,
+            )])
+            .with_focused(Some(100));
+        let mut state = State::new();
+        state.sync_all(&ws);
+        // A fullscreen window is laid out without a layout engine, so the mocks are enough
+        state.windows.get_mut(&100).unwrap().is_fullscreen = true;
+        let state = RefCell::new(state);
+        let layout_engine_manager = RefCell::new(LayoutEngineManager::new());
+        let manipulator = MockWindowManipulator::new();
+
+        do_retile(&state, &layout_engine_manager, &manipulator);
+        assert_eq!(
+            state.borrow().windows.get(&100).unwrap().frame,
+            Rect {
+                x: 100,
+                y: 100,
+                width: 800,
+                height: 600,
+            }
+        );
+
+        state.borrow_mut().config.init_completed = true;
+        do_retile(&state, &layout_engine_manager, &manipulator);
+        assert_eq!(
+            state.borrow().windows.get(&100).unwrap().frame,
+            Rect {
+                x: 0,
+                y: 0,
+                width: 1920,
+                height: 1080,
+            }
+        );
     }
 }

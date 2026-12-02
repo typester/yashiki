@@ -275,7 +275,16 @@ pub fn apply_rules_to_all_windows(
         .collect();
 
     for window_id in window_ids {
-        let (app_name, app_id, title, ext, pid, original_tags, original_display_id) = {
+        let (
+            app_name,
+            app_id,
+            title,
+            ext,
+            pid,
+            original_tags,
+            original_display_id,
+            original_floating,
+        ) = {
             let Some(window) = state.windows.get(&window_id) else {
                 continue;
             };
@@ -287,6 +296,7 @@ pub fn apply_rules_to_all_windows(
                 window.pid,
                 window.tags,
                 window.display_id,
+                window.is_floating,
             )
         };
 
@@ -299,6 +309,9 @@ pub fn apply_rules_to_all_windows(
         let tags_changed = new_tags.is_some() && new_tags != Some(original_tags);
         let display_changed =
             new_display_id.is_some() && new_display_id != Some(original_display_id);
+        let floating_changed = rule_result
+            .is_floating
+            .is_some_and(|floating| floating != original_floating);
 
         if let Some(window) = state.windows.get_mut(&window_id) {
             if let Some(tag_mask) = rule_result.tags {
@@ -330,7 +343,7 @@ pub fn apply_rules_to_all_windows(
             }
         }
 
-        if tags_changed || display_changed {
+        if tags_changed || display_changed || floating_changed {
             affected_displays.insert(original_display_id);
             if let Some(new_disp) = new_display_id {
                 affected_displays.insert(new_disp);
