@@ -2364,6 +2364,27 @@ mod tests {
     }
 
     #[test]
+    fn test_apply_rules_to_all_windows_float_change_affects_display() {
+        use yashiki_ipc::{GlobPattern, RuleAction, RuleMatcher, WindowRule};
+
+        let ws = setup_mock_system();
+        let mut state = State::new();
+        state.sync_all(&ws);
+        state.add_rule(WindowRule::new(
+            RuleMatcher::new(Some(GlobPattern::new("Terminal")), None),
+            RuleAction::Float,
+        ));
+
+        let (affected, _, _) = state.apply_rules_to_all_windows();
+        assert!(state.windows.get(&101).unwrap().is_floating);
+        assert_eq!(affected, vec![1]);
+
+        // Already floating: nothing changes, so no display needs a retile
+        let (affected, _, _) = state.apply_rules_to_all_windows();
+        assert!(affected.is_empty());
+    }
+
+    #[test]
     fn test_no_float_rules_returns_none() {
         let state = State::new();
 
