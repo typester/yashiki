@@ -445,8 +445,7 @@ impl App {
         let mut state = State::new();
         state.config.exec_path = build_initial_exec_path();
         // Initial sync has no hidden windows, so rehide_moves is always empty
-        // Note: new_window_ids are not processed here - rules aren't loaded yet,
-        // ApplyRules command is sent after init script runs
+        // Rules aren't loaded yet: ApplyRules (sent after the init script) applies them and does the first layout
         let (_, _) = state.sync_all(&window_system);
 
         // Create layout engine manager (lazy spawning)
@@ -461,9 +460,6 @@ impl App {
 
         // Create event emitter
         let event_emitter = EventEmitter::new(state_event_tx);
-
-        // Initial retile
-        do_retile(&state, &layout_engine_manager, &window_manipulator);
 
         // Create shared pointer for hotkey CFRunLoopSource
         let hotkey_source_ptr = Arc::new(AtomicPtr::new(ptr::null_mut()));
@@ -1561,6 +1557,9 @@ fn build_initial_exec_path() -> String {
     paths.join(":")
 }
 
+/// How long to wait for the init script before applying the rules and tiling anyway.
+const INIT_SCRIPT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 fn run_init_script() {
     let config_dir = match dirs::home_dir() {
         Some(dir) => dir.join(".config").join("yashiki"),
@@ -1597,7 +1596,32 @@ fn run_init_script() {
     }
 
     let start = std::time::Instant::now();
-    match cmd.status() {
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => {
+            tracing::error!("Failed to run init script: {}", e);
+            send_apply_rules(false);
+            return;
+        }
+    };
+
+    // Windows are not tiled until ApplyRules, so a script that never exits must not hold them back
+    let mut exited = child.try_wait();
+    while matches!(exited, Ok(None)) && start.elapsed() < INIT_SCRIPT_TIMEOUT {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        exited = child.try_wait();
+    }
+    let timed_out = matches!(exited, Ok(None));
+    if timed_out {
+        tracing::warn!(
+            "Init script still running after {:?}, tiling windows without waiting for it. \
+             Start long-running programs with `&` or `yashiki exec --track`",
+            INIT_SCRIPT_TIMEOUT
+        );
+        send_apply_rules(false);
+    }
+
+    match child.wait() {
         Ok(status) => {
             let elapsed = start.elapsed();
             if status.success() {
@@ -1611,11 +1635,13 @@ fn run_init_script() {
             }
         }
         Err(e) => {
-            tracing::error!("Failed to run init script: {}", e);
+            tracing::error!("Failed to wait for init script: {}", e);
         }
     }
 
-    send_apply_rules(false);
+    if !timed_out {
+        send_apply_rules(false);
+    }
 }
 
 fn send_apply_rules(needs_delay: bool) {
@@ -1623,11 +1649,11 @@ fn send_apply_rules(needs_delay: bool) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
 
-    if let Ok(mut client) = crate::ipc::IpcClient::connect() {
-        match client.send(&Command::ApplyRules) {
-            Ok(_) => tracing::info!("Applied rules to existing windows"),
-            Err(e) => tracing::warn!("Failed to apply rules: {}", e),
-        }
+    let result =
+        crate::ipc::IpcClient::connect().and_then(|mut client| client.send(&Command::ApplyRules));
+    match result {
+        Ok(_) => tracing::info!("Applied rules to existing windows"),
+        Err(e) => tracing::warn!("Failed to apply rules: {:#}", e),
     }
 }
 
@@ -2133,6 +2159,37 @@ mod tests {
         assert!(matches!(result.response, Response::Ok));
         assert_eq!(result.effects.len(), 1);
         assert!(matches!(result.effects[0], Effect::Retile));
+    }
+
+    #[test]
+    fn test_apply_rules_without_rules_retiles_all_displays() {
+        let (mut state, mut hotkey_manager) = setup_state();
+
+        let result = process_command(&mut state, &mut hotkey_manager, &Command::ApplyRules);
+
+        assert!(matches!(result.response, Response::Ok));
+        assert!(state.config.init_completed);
+        assert!(matches!(result.effects.as_slice(), [Effect::Retile]));
+    }
+
+    #[test]
+    fn test_apply_rules_with_float_rule_retiles_all_displays() {
+        use yashiki_ipc::{GlobPattern, RuleAction, RuleMatcher, WindowRule};
+
+        let (mut state, mut hotkey_manager) = setup_state();
+        state.add_rule(WindowRule::new(
+            RuleMatcher::new(Some(GlobPattern::new("Safari")), None),
+            RuleAction::Float,
+        ));
+
+        let result = process_command(&mut state, &mut hotkey_manager, &Command::ApplyRules);
+
+        assert!(state.windows.get(&100).unwrap().is_floating);
+        assert!(matches!(result.effects.last(), Some(Effect::Retile)));
+        assert!(!result
+            .effects
+            .iter()
+            .any(|e| matches!(e, Effect::RetileDisplays(_))));
     }
 
     #[test]

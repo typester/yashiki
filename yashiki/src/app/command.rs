@@ -9,7 +9,8 @@ use yashiki_ipc::{
     WindowInfo, WindowLevel, WindowLevelName, WindowLevelOther, WindowStatus,
 };
 
-fn apply_rules_effects(state: &mut State) -> Vec<Effect> {
+/// `retile_all` retiles every display, not only the ones whose windows the rules changed.
+fn apply_rules_effects(state: &mut State, retile_all: bool) -> Vec<Effect> {
     let (affected_displays, mut effects, _removed_window_ids) = state.apply_rules_to_all_windows();
 
     let mut all_moves = Vec::new();
@@ -22,7 +23,9 @@ fn apply_rules_effects(state: &mut State) -> Vec<Effect> {
         effects.insert(0, Effect::ApplyWindowMoves(all_moves));
     }
 
-    if !affected_displays.is_empty() {
+    if retile_all {
+        effects.push(Effect::Retile);
+    } else if !affected_displays.is_empty() {
         effects.push(Effect::RetileDisplays(affected_displays));
     }
 
@@ -519,7 +522,7 @@ pub fn process_command(
             state.add_rule(rule.clone());
 
             if state.config.init_completed {
-                CommandResult::ok_with_effects(apply_rules_effects(state))
+                CommandResult::ok_with_effects(apply_rules_effects(state, false))
             } else {
                 CommandResult::ok()
             }
@@ -575,7 +578,8 @@ pub fn process_command(
         Command::ApplyRules => {
             state.config.init_completed = true;
             tracing::info!("Applied rules to all existing windows");
-            CommandResult::ok_with_effects(apply_rules_effects(state))
+            // Retiles were held until now (see retile_single_display), so lay out every display
+            CommandResult::ok_with_effects(apply_rules_effects(state, true))
         }
 
         // Cursor warp
