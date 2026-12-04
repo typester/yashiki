@@ -696,8 +696,10 @@ impl State {
             | Event::WindowResized { pid }
             | Event::WindowMiniaturized { pid }
             | Event::WindowDeminiaturized { pid } => {
-                let (changed, _, rehide_moves) = self.sync_pid(ws, *pid);
-                (changed, vec![], rehide_moves)
+                // Return newly discovered IDs so process_new_windows() can apply
+                // window rules. Apps often create a window and immediately move
+                // or resize it, so this path can be the first sync that sees it.
+                self.sync_pid(ws, *pid)
             }
             Event::FocusedWindowChanged => {
                 let (changed, new_ids) = self.sync_focused_window(ws);
@@ -1283,6 +1285,33 @@ mod tests {
         ));
 
         let (changed, new_ids, rehide_moves) = state.sync_pid(&ws, 1000);
+        assert!(changed);
+        assert_eq!(state.windows.len(), 2);
+        assert_eq!(new_ids, vec![101]);
+        assert!(rehide_moves.is_empty());
+    }
+
+    #[test]
+    fn test_handle_event_move_returns_new_windows() {
+        let mut ws = MockWindowSystem::new()
+            .with_displays(vec![create_test_display(1, 0.0, 0.0, 1920.0, 1080.0)])
+            .with_windows(vec![create_test_window(
+                100, 1000, "Safari", 0.0, 0.0, 800.0, 600.0,
+            )]);
+
+        let mut state = State::new();
+        state.sync_all(&ws);
+        assert_eq!(state.windows.len(), 1);
+
+        // Some apps create a window and move/resize it before the WindowCreated
+        // event is observed. The move event is then the first sync that sees it.
+        ws.add_window(create_test_window(
+            101, 1000, "Safari", 100.0, 100.0, 800.0, 600.0,
+        ));
+
+        let (changed, new_ids, rehide_moves) =
+            state.handle_event(&ws, &Event::WindowMoved { pid: 1000 });
+
         assert!(changed);
         assert_eq!(state.windows.len(), 2);
         assert_eq!(new_ids, vec![101]);
